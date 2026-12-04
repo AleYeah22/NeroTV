@@ -61,13 +61,39 @@ android {
         applicationId = "com.nerotv.slideshow"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    // Three builds, all with the same app id so each installs as an update over the others:
+    //   tvOnline       – Android TV: remote control, TV wording
+    //   tabletOnline   – tablet: touch gestures, tablet wording, can be the home app
+    //   tabletOffline  – tablet + offline mode (VPN that blocks internet, keeps the home network)
+    flavorDimensions += listOf("device", "network")
+    productFlavors {
+        create("tv") {
+            dimension = "device"
+            buildConfigField("boolean", "TABLET", "false")
+        }
+        create("tablet") {
+            dimension = "device"
+            buildConfigField("boolean", "TABLET", "true")
+        }
+        create("online") {
+            dimension = "network"
+        }
+        create("offline") {
+            dimension = "network"
+        }
     }
 }
 
@@ -76,6 +102,12 @@ dependencies {
 }
 
 androidComponents {
+    // Offline mode is only for tablets.
+    beforeVariants { variant ->
+        if (variant.productFlavors.containsAll(listOf("device" to "tv", "network" to "offline"))) {
+            variant.enable = false
+        }
+    }
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(convertPhotos, ConvertPhotos::output)
     }

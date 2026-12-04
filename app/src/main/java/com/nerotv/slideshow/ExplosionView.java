@@ -103,6 +103,13 @@ public class ExplosionView extends View {
 
     /** Boom. Each press adds another explosion at a slightly different spot, size and angle. */
     public void explode() {
+        int w = getWidth(), h = getHeight();
+        explodeAt(w * (0.5f + (random.nextFloat() - 0.5f) * 0.3f),
+                h * (0.5f + (random.nextFloat() - 0.5f) * 0.2f));
+    }
+
+    /** Boom centred on ({@code x}, {@code y}), in this view's coordinates (e.g. where the user tapped). */
+    public void explodeAt(float x, float y) {
         if (soundReady) sounds.play(soundId, 1f, 1f, 1, 0, 1f);
 
         int w = getWidth(), h = getHeight();
@@ -111,8 +118,8 @@ public class ExplosionView extends View {
 
         Blast b = new Blast();
         b.start = SystemClock.uptimeMillis();
-        b.cx = w * (0.5f + (random.nextFloat() - 0.5f) * 0.3f);
-        b.cy = h * (0.5f + (random.nextFloat() - 0.5f) * 0.2f);
+        b.cx = x;
+        b.cy = y;
         b.size = h * (1.05f + random.nextFloat() * 0.3f);
         b.rotation = random.nextFloat() * 360f;
         b.flip = random.nextBoolean();

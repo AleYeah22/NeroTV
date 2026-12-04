@@ -195,7 +195,7 @@ public class PhotoServer {
 
             String k = query.get("k");
             if (k == null || !(k.equals(key) || k.equals(previousKey))) {
-                send(out, 403, "text/plain", "Vuelve a escanear el código QR de la TV.".getBytes(StandardCharsets.UTF_8));
+                send(out, 403, "text/plain", (BuildConfig.TABLET ? "Vuelve a escanear el código QR de la tablet." : "Vuelve a escanear el código QR de la TV.").getBytes(StandardCharsets.UTF_8));
                 return;
             }
 

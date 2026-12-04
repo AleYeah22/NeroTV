@@ -2,21 +2,18 @@ package com.nerotv.slideshow;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
-import android.graphics.Matrix;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffColorFilter;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.media.ExifInterface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -41,11 +38,9 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -68,7 +63,6 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
 
     private static final long SLIDE_DURATION_MS = 8000;
-    private static final long FADE_DURATION_MS = 1200;
     private static final long UPLOAD_SETTLE_MS = 1500;
     /** How often the QR code gets a new key, and how often we check the TV's address. */
     private static final long QR_ROTATE_MS = 10 * 60 * 1000;
@@ -85,12 +79,14 @@ public class MainActivity extends Activity {
     private File uploadDir;
     private PhotoServer server;
 
-    private Slide front;
-    private Slide back;
-    private TextView dateLabel;
+    private SlideStage stage;
+    /** Burn-in protection: slowly moves the photos and labels a few pixels. */
+    private PixelShift pixelShift;
     private TextView status;
     private View qrPanel;
     private ExplosionView explosion;
+    /** TV build (remote control) or tablet build (touch): changes the on-screen hints. */
+    private static final boolean isTv = !BuildConfig.TABLET;
     private ImageView qrImage;
     private TextView qrUrl;
     private View cornerQrCard;
@@ -132,7 +128,7 @@ public class MainActivity extends Activity {
 
         uploadDir = new File(getFilesDir(), "uploads");
         shuffle = PhotoServer.isShuffle(uploadDir);
-        server = new PhotoServer(uploadDir, readRawText(R.raw.upload), new PhotoServer.Listener() {
+        server = new PhotoServer(uploadDir, readRawText(R.raw.upload).replace("__DEVICE__", isTv ? "la TV" : "la tablet"), new PhotoServer.Listener() {
             @Override
             public void onPhotosChanged(File added) {
                 handler.post(() -> {
@@ -156,14 +152,8 @@ public class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        // Photos live in their own layer so the crossfade never covers the overlays.
-        FrameLayout photoLayer = new FrameLayout(this);
-        front = new Slide();
-        back = new Slide();
-        back.root.setAlpha(0f);
-        photoLayer.addView(front.root, matchParent());
-        photoLayer.addView(back.root, matchParent());
-        root.addView(photoLayer, matchParent());
+        stage = new SlideStage(this);
+        root.addView(stage.photoLayer, matchParent());
 
         // Bottom-left: small always-visible QR code, with the NeroTV badge below it.
         LinearLayout corner = new LinearLayout(this);
@@ -175,27 +165,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         blp.topMargin = dp(12);
-        corner.addView(newBrandBadge(), blp);
+        corner.addView(stage.newBrandBadge(), blp);
         root.addView(corner, newBadgeLayoutParams());
 
         // Bottom-right: when the photo was taken.
-        dateLabel = new TextView(this);
-        dateLabel.setTextColor(Color.WHITE);
-        dateLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20);
-        dateLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        dateLabel.setShadowLayer(dp(3), 0, dp(1), 0xCC000000);
-        dateLabel.setPadding(dp(18), dp(10), dp(18), dp(10));
-        GradientDrawable dbg = new GradientDrawable();
-        dbg.setColor(0x66000000);
-        dbg.setCornerRadius(dp(40));
-        dateLabel.setBackground(dbg);
-        dateLabel.setVisibility(View.GONE);
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.END);
-        dlp.rightMargin = dp(28);
-        dlp.bottomMargin = dp(34);
-        root.addView(dateLabel, dlp);
+        root.addView(stage.dateLabel, stage.dateLayoutParams());
 
         status = new TextView(this);
         status.setTextColor(Color.WHITE);
@@ -216,6 +190,8 @@ public class MainActivity extends Activity {
         qrPanel.setVisibility(View.GONE);
         root.addView(qrPanel, matchParent());
 
+        pixelShift = new PixelShift(this.stage.photoLayer, corner, this.stage.dateLabel, status);
+
         // Explosions play on top of everything; the UI underneath shakes.
         FrameLayout stage = new FrameLayout(this);
         stage.setBackgroundColor(Color.BLACK);
@@ -230,7 +206,9 @@ public class MainActivity extends Activity {
             handler.post(() -> {
                 reloadPhotos(null); // starts the slideshow if there are photos
                 if (!photos.isEmpty()) {
-                    showStatus("Presiona ▲ en el control para agregar o quitar fotos desde tu celular", 6000);
+                    showStatus(isTv
+                            ? "Presiona ▲ en el control para agregar o quitar fotos desde tu celular"
+                            : "Desliza hacia arriba para agregar o quitar fotos desde tu celular", 6000);
                 }
             });
         });
@@ -256,6 +234,7 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         hideSystemUi();
+        pixelShift.start();
         if (!photos.isEmpty() && !paused) scheduleNext();
     }
 
@@ -263,6 +242,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        pixelShift.stop();
         handler.removeCallbacks(advance);
     }
 
@@ -291,81 +271,7 @@ public class MainActivity extends Activity {
     }
 
     private static FrameLayout.LayoutParams matchParent() {
-        return new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
-    }
-
-    /** One full-screen slide: blurred, darkened copy of the photo behind the photo itself. */
-    private final class Slide {
-        final FrameLayout root = new FrameLayout(MainActivity.this);
-        final ImageView blur = new ImageView(MainActivity.this);
-        final ImageView photo = newImageView();
-
-        Slide() {
-            blur.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            blur.setColorFilter(new PorterDuffColorFilter(0x73000000, PorterDuff.Mode.SRC_ATOP));
-            root.addView(blur, matchParent());
-            root.addView(photo, matchParent());
-        }
-
-        void set(Decoded d) {
-            blur.setImageBitmap(d.blur);
-            photo.setImageBitmap(d.photo);
-        }
-
-        void clear() {
-            blur.setImageDrawable(null);
-            photo.setImageDrawable(null);
-        }
-    }
-
-    /** A photo ready to show: screen-sized bitmap, blurred background, and its date (or null). */
-    private static final class Decoded {
-        final Bitmap photo;
-        final Bitmap blur;
-        final String date;
-
-        Decoded(Bitmap photo, Bitmap blur, String date) {
-            this.photo = photo;
-            this.blur = blur;
-            this.date = date;
-        }
-    }
-
-    private ImageView newImageView() {
-        ImageView v = new ImageView(this);
-        v.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        v.setLayoutParams(matchParent());
-        return v;
-    }
-
-    /** Bottom-left "NeroTV" badge: the dog drawing plus the name. */
-    private View newBrandBadge() {
-        LinearLayout badge = new LinearLayout(this);
-        badge.setOrientation(LinearLayout.HORIZONTAL);
-        badge.setGravity(Gravity.CENTER_VERTICAL);
-        badge.setPadding(dp(10), dp(6), dp(18), dp(6));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0x66000000);
-        bg.setCornerRadius(dp(40));
-        badge.setBackground(bg);
-
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.nero_logo);
-        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        badge.addView(logo, new LinearLayout.LayoutParams(dp(56), dp(56)));
-
-        TextView name = new TextView(this);
-        name.setText("NeroTV");
-        name.setTextColor(Color.WHITE);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 26);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
-        name.setShadowLayer(dp(3), 0, dp(1), 0xCC000000);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        nlp.leftMargin = dp(8);
-        badge.addView(name, nlp);
-        return badge;
+        return SlideStage.matchParent();
     }
 
     /** Small card (same see-through black as the other labels) with a white QR code and "Agrega fotos". */
@@ -435,7 +341,7 @@ public class MainActivity extends Activity {
         text.addView(title);
 
         TextView steps = new TextView(this);
-        steps.setText("1.  Conecta tu celular al mismo Wi-Fi que la TV\n"
+        steps.setText("1.  Conecta tu celular al mismo Wi-Fi que " + (isTv ? "la TV" : "la tablet") + "\n"
                 + "2.  Escanea este código con la cámara del celular\n"
                 + "3.  Agrega fotos nuevas o borra las que no quieras");
         steps.setTextColor(0xFF4A403A);
@@ -455,7 +361,7 @@ public class MainActivity extends Activity {
         text.addView(qrUrl, ulp);
 
         TextView close = new TextView(this);
-        close.setText("Presiona ATRÁS para cerrar");
+        close.setText(isTv ? "Presiona ATRÁS para cerrar" : "Toca la pantalla para cerrar");
         close.setTextColor(0xFFA87A50);
         close.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
         close.setTypeface(Typeface.DEFAULT_BOLD);
@@ -474,7 +380,7 @@ public class MainActivity extends Activity {
         server.start();
         refreshQr();
         if (shownUrl == null) {
-            showStatus("La TV no está conectada a una red", 4000);
+            showStatus(isTv ? "La TV no está conectada a una red" : "La tablet no está conectada a una red", 4000);
             return;
         }
         qrPanel.setVisibility(View.VISIBLE);
@@ -563,10 +469,10 @@ public class MainActivity extends Activity {
         if (photos.isEmpty()) {
             index = -1;
             handler.removeCallbacks(advance);
-            front.clear();
-            back.clear();
-            dateLabel.setVisibility(View.GONE);
-            showStatus("Todavía no hay fotos. Presiona ▲ para agregarlas desde tu celular", 0);
+            stage.clear();
+            showStatus(isTv
+                    ? "Todavía no hay fotos. Presiona ▲ para agregarlas desde tu celular"
+                    : "Todavía no hay fotos. Desliza hacia arriba para agregarlas desde tu celular", 0);
             return;
         }
 
@@ -716,7 +622,7 @@ public class MainActivity extends Activity {
         final int maxH = dm.heightPixels;
 
         loader.execute(() -> {
-            Decoded d = decode(item, maxW, maxH);
+            PhotoDecoder.Decoded d = PhotoDecoder.decode(item, maxW, maxH);
             handler.post(() -> {
                 if (generation != loadGeneration || isFinishing()) return;
                 if (d == null) {
@@ -733,174 +639,61 @@ public class MainActivity extends Activity {
                     }
                     return;
                 }
-                crossfadeTo(d);
+                stage.crossfadeTo(d);
                 scheduleNext();
             });
         });
     }
 
-    private void crossfadeTo(Decoded d) {
-        back.root.animate().cancel();
-        front.root.animate().cancel();
-        back.set(d);
-        back.root.setAlpha(0f);
-        back.root.bringToFront();
-        back.root.animate().alpha(1f).setDuration(FADE_DURATION_MS).start();
+    // ------------------------------------------------------------------ touch
 
-        Slide oldFront = front;
-        front = back;
-        back = oldFront;
-        final Slide fading = back;
-        // End action only runs if the fade completes (not when cancelled by a quick skip).
-        fading.root.animate().alpha(0f).setDuration(FADE_DURATION_MS)
-                .withEndAction(fading::clear)
-                .start();
+    /** Tablet gestures (tablet builds only), mapped onto the same actions as the remote buttons. */
+    private GestureDetector gestures;
 
-        // Swap the date with a quick fade.
-        dateLabel.animate().cancel();
-        if (d.date == null) {
-            dateLabel.animate().alpha(0f).setDuration(FADE_DURATION_MS / 2)
-                    .withEndAction(() -> dateLabel.setVisibility(View.GONE)).start();
-        } else if (dateLabel.getVisibility() != View.VISIBLE) {
-            dateLabel.setText(d.date);
-            dateLabel.setAlpha(0f);
-            dateLabel.setVisibility(View.VISIBLE);
-            dateLabel.animate().alpha(1f).setDuration(FADE_DURATION_MS / 2).start();
-        } else {
-            dateLabel.animate().alpha(0f).setDuration(FADE_DURATION_MS / 2).withEndAction(() -> {
-                dateLabel.setText(d.date);
-                dateLabel.animate().alpha(1f).setDuration(FADE_DURATION_MS / 2).start();
-            }).start();
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (isTv) return super.dispatchTouchEvent(ev);
+        if (gestures == null) {
+            gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+                @Override
+                public boolean onDown(MotionEvent e) {
+                    return true;
+                }
+
+                @Override
+                public boolean onSingleTapConfirmed(MotionEvent e) {
+                    return press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                }
+
+                @Override
+                public boolean onDoubleTap(MotionEvent e) {
+                    if (qrPanel.getVisibility() == View.VISIBLE) return press(KeyEvent.KEYCODE_DPAD_CENTER);
+                    // Screen coordinates -> explosion view coordinates, so the blast is under the finger.
+                    int[] at = new int[2];
+                    explosion.getLocationOnScreen(at);
+                    explosion.explodeAt(e.getRawX() - at[0], e.getRawY() - at[1]);
+                    return true;
+                }
+
+                @Override
+                public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                    if (e1 == null) return false;
+                    float dx = e2.getX() - e1.getX();
+                    float dy = e2.getY() - e1.getY();
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) < dp(48)) return false;
+                    if (Math.abs(dx) > Math.abs(dy)) {
+                        return press(dx < 0 ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT);
+                    }
+                    return press(dy < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN);
+                }
+            });
         }
+        gestures.onTouchEvent(ev);
+        return true;
     }
 
-    // --------------------------------------------------------------- decoding
-
-    private InputStream open(String item) throws IOException {
-        return new FileInputStream(item);
-    }
-
-    /** Decodes a photo scaled down to roughly screen size, honouring EXIF rotation. */
-    private Decoded decode(String item, int maxW, int maxH) {
-        Bitmap photo = decodeBitmap(item, maxW, maxH);
-        if (photo == null) return null;
-        Bitmap blur;
-        try {
-            blur = blurred(photo);
-        } catch (Exception | OutOfMemoryError e) {
-            blur = null;
-        }
-        return new Decoded(photo, blur, photoDate(item));
-    }
-
-    private Bitmap decodeBitmap(String item, int maxW, int maxH) {
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            try (InputStream in = open(item)) {
-                BitmapFactory.decodeStream(in, null, bounds);
-            }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
-
-            int rotation = readRotation(item);
-            int w = bounds.outWidth, h = bounds.outHeight;
-            if (rotation == 90 || rotation == 270) { int t = w; w = h; h = t; }
-
-            int sample = 1;
-            while (w / (sample * 2) >= maxW || h / (sample * 2) >= maxH) sample *= 2;
-
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = sample;
-            Bitmap bmp;
-            try (InputStream in = open(item)) {
-                bmp = BitmapFactory.decodeStream(in, null, opts);
-            }
-            if (bmp == null || rotation == 0) return bmp;
-
-            Matrix m = new Matrix();
-            m.postRotate(rotation);
-            Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
-            if (rotated != bmp) bmp.recycle();
-            return rotated;
-        } catch (Exception | OutOfMemoryError e) {
-            return null;
-        }
-    }
-
-    /**
-     * A soft, blurred version of the photo for the background: shrink it a lot, then box-blur
-     * three times (≈ gaussian). The ImageView scales it back up smoothly.
-     */
-    private static Bitmap blurred(Bitmap src) {
-        int w = 64;
-        int h = Math.max(1, Math.round(64f * src.getHeight() / src.getWidth()));
-        Bitmap small = Bitmap.createScaledBitmap(src, w, h, true);
-        int[] px = new int[w * h];
-        small.getPixels(px, 0, w, 0, 0, w, h);
-        if (small != src) small.recycle();
-        int[] tmp = new int[w * h];
-        for (int pass = 0; pass < 3; pass++) {
-            boxBlur(px, tmp, w, h, 3, true);
-            boxBlur(tmp, px, w, h, 3, false);
-        }
-        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
-    }
-
-    /** One box-blur pass along rows (horizontal) or columns, clamping at the edges. */
-    private static void boxBlur(int[] in, int[] out, int w, int h, int r, boolean horizontal) {
-        int len = horizontal ? w : h, lines = horizontal ? h : w, div = 2 * r + 1;
-        for (int line = 0; line < lines; line++) {
-            int sr = 0, sg = 0, sb = 0;
-            for (int k = -r; k <= r; k++) {
-                int c = in[idx(Math.min(Math.max(k, 0), len - 1), line, w, horizontal)];
-                sr += (c >> 16) & 0xFF; sg += (c >> 8) & 0xFF; sb += c & 0xFF;
-            }
-            for (int i = 0; i < len; i++) {
-                out[idx(i, line, w, horizontal)] = 0xFF000000 | ((sr / div) << 16) | ((sg / div) << 8) | (sb / div);
-                int cOut = in[idx(Math.max(i - r, 0), line, w, horizontal)];
-                int cIn = in[idx(Math.min(i + r + 1, len - 1), line, w, horizontal)];
-                sr += ((cIn >> 16) & 0xFF) - ((cOut >> 16) & 0xFF);
-                sg += ((cIn >> 8) & 0xFF) - ((cOut >> 8) & 0xFF);
-                sb += (cIn & 0xFF) - (cOut & 0xFF);
-            }
-        }
-    }
-
-    private static int idx(int pos, int line, int w, boolean horizontal) {
-        return horizontal ? line * w + pos : pos * w + line;
-    }
-
-    private static final Locale SPANISH = new Locale("es");
-
-    /** "3 de agosto de 2026 · 12:23" from the photo's EXIF, or null if it has no date. */
-    private String photoDate(String item) {
-        try (InputStream in = open(item)) {
-            ExifInterface exif = new ExifInterface(in);
-            String raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL);
-            if (raw == null) raw = exif.getAttribute(ExifInterface.TAG_DATETIME);
-            if (raw == null) return null;
-            SimpleDateFormat parse = new SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.ROOT);
-            Date when = parse.parse(raw.trim());
-            if (when == null) return null;
-            return new SimpleDateFormat("d 'de' MMMM 'de' yyyy  ·  HH:mm", SPANISH).format(when);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private int readRotation(String item) {
-        try (InputStream in = open(item)) {
-            int o = new ExifInterface(in).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
-            switch (o) {
-                case ExifInterface.ORIENTATION_ROTATE_90: return 90;
-                case ExifInterface.ORIENTATION_ROTATE_180: return 180;
-                case ExifInterface.ORIENTATION_ROTATE_270: return 270;
-                default: return 0;
-            }
-        } catch (Exception e) {
-            return 0;
-        }
+    private boolean press(int keyCode) {
+        return onKeyDown(keyCode, new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
     }
 
     // ----------------------------------------------------------------- remote

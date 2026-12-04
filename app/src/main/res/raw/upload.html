@@ -67,7 +67,7 @@
 </head>
 <body>
   <h1>NeroTV</h1>
-  <p class="sub">Agrega o quita fotos de la presentación en la TV.</p>
+  <p class="sub">Agrega o quita fotos de la presentación en __DEVICE__.</p>
 
   <label class="pick">Elegir fotos
     <input id="files" type="file" accept="image/*" multiple>
@@ -86,7 +86,7 @@
     </label>
   </div>
 
-  <h2 id="heading">Fotos en la TV</h2>
+  <h2 id="heading">Fotos en __DEVICE__</h2>
   <p class="hint" id="hint">En el orden de la presentación. Mantén presionada una foto para moverla, o tócala para verla en grande.</p>
   <div id="grid"></div>
 
@@ -186,7 +186,7 @@ document.getElementById('files').addEventListener('change', async (e) => {
     }
   }
   barFill.style.width = '100%';
-  statusEl.textContent = (ok === 1 ? 'Se agregó 1 foto a la TV' : `Se agregaron ${ok} fotos a la TV`)
+  statusEl.textContent = (ok === 1 ? 'Se agregó 1 foto a __DEVICE__' : `Se agregaron ${ok} fotos a __DEVICE__`)
     + (failed ? ` · ${failed} con error` : '') + '.';
   setTimeout(() => { bar.style.display = 'none'; barFill.style.width = '0'; }, 800);
   refresh();
@@ -202,14 +202,14 @@ async function refresh() {
     names = data.photos;
     setShuffleUi(data.shuffle);
   }
-  catch { statusEl.textContent = 'Se perdió la conexión con la TV. ¿Sigue abierta la app NeroTV?'; return; }
+  catch { statusEl.textContent = 'Se perdió la conexión con __DEVICE__. ¿Sigue abierta la app NeroTV?'; return; }
   grid.innerHTML = '';
   if (!names.length) {
-    heading.textContent = 'Fotos en la TV';
+    heading.textContent = 'Fotos en __DEVICE__';
     grid.innerHTML = '<div class="empty">Todavía no hay fotos. Agrega algunas arriba.</div>';
     return;
   }
-  heading.textContent = `Fotos en la TV (${names.length})`;
+  heading.textContent = `Fotos en __DEVICE__ (${names.length})`;
   for (const name of names) {
     const t = document.createElement('div');
     t.className = 'tile';
@@ -225,9 +225,9 @@ async function refresh() {
     link.append(img);
     const del = document.createElement('button');
     del.textContent = '✕';
-    del.setAttribute('aria-label', 'Quitar de la TV');
+    del.setAttribute('aria-label', 'Quitar de __DEVICE__');
     del.onclick = async () => {
-      if (!confirm('¿Quitar esta foto de la TV?')) return;
+      if (!confirm('¿Quitar esta foto de __DEVICE__?')) return;
       await fetch(q('/api/delete', '&name=' + encodeURIComponent(name)), { method: 'POST' });
       refresh();
     };
@@ -244,7 +244,7 @@ const hintEl = document.getElementById('hint');
 function setShuffleUi(on) {
   shuffleInput.checked = !!on;
   hintEl.textContent = on
-    ? 'Con el orden aleatorio activado, la TV no sigue este orden. Toca una foto para verla en grande.'
+    ? 'Con el orden aleatorio activado, __DEVICE__ no sigue este orden. Toca una foto para verla en grande.'
     : 'En el orden de la presentación. Mantén presionada una foto para moverla, o tócala para verla en grande.';
 }
 
