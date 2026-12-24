@@ -40,6 +40,7 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -56,9 +57,13 @@ import java.util.concurrent.Executors;
  * Plays the photo library in the app's storage. Built-in photos (see convertPhotos in
  * app/build.gradle.kts) are copied into it once; phones add and delete photos (press UP for the QR code).
  *
- * Remote: RIGHT = next, LEFT = previous, OK = explosion, Play-Pause = pause / resume,
- *         UP or MENU = show / hide the "add photos from your phone" QR code,
+ * Remote: RIGHT = next, LEFT = previous, OK = explosion (in December: a present with confetti),
+ *         Play-Pause = pause / resume,
+ *         UP or MENU = show / hide the "add photos from your phone" QR code (and the update option),
  *         DOWN = random order on / off.
+ *
+ * New versions on GitHub Releases are found by {@link Updater}: a badge shows above the date, and
+ * the QR panel offers to install it.
  */
 public class MainActivity extends Activity {
 
@@ -85,6 +90,20 @@ public class MainActivity extends Activity {
     private TextView status;
     private View qrPanel;
     private ExplosionView explosion;
+    /** December's version of the explosion. */
+    private GiftView gift;
+    /** Debug builds only: force the present (true) or the explosion (false), from the launch intent. */
+    private Boolean forceChristmas;
+
+    /** How often to look for a new version on GitHub while the app is open. */
+    private static final long UPDATE_CHECK_MS = 6 * 60 * 60 * 1000L;
+    /** Newer version found on GitHub, or null. Main thread only. */
+    private Updater.Release update;
+    private long lastUpdateCheck;
+    private TextView updateBadge;
+    private View updateRow;
+    private TextView updateTitle;
+    private TextView updateAction;
     /** TV build (remote control) or tablet build (touch): changes the on-screen hints. */
     private static final boolean isTv = !BuildConfig.TABLET;
     private ImageView qrImage;
@@ -108,6 +127,17 @@ public class MainActivity extends Activity {
     private final Runnable advance = () -> show(+1);
     private final Runnable hideStatus = () -> status.setVisibility(View.GONE);
     private final Runnable applyUploads = this::applyUploads;
+    private final Runnable updateCheck = new Runnable() {
+        @Override
+        public void run() {
+            lastUpdateCheck = System.currentTimeMillis();
+            new Thread(() -> {
+                Updater.Release r = Updater.check();
+                handler.post(() -> setUpdate(r));
+            }, "NeroTV-UpdateCheck").start();
+            handler.postDelayed(this, UPDATE_CHECK_MS);
+        }
+    };
     private final Runnable qrTick = new Runnable() {
         @Override
         public void run() {
@@ -168,8 +198,21 @@ public class MainActivity extends Activity {
         corner.addView(stage.newBrandBadge(), blp);
         root.addView(corner, newBadgeLayoutParams());
 
-        // Bottom-right: when the photo was taken.
-        root.addView(stage.dateLabel, stage.dateLayoutParams());
+        // Bottom-right: "update available" (when there is one) above when the photo was taken.
+        LinearLayout bottomRight = new LinearLayout(this);
+        bottomRight.setOrientation(LinearLayout.VERTICAL);
+        bottomRight.setGravity(Gravity.END);
+        updateBadge = newUpdateBadge();
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ulp.bottomMargin = dp(10);
+        ulp.gravity = Gravity.END;
+        bottomRight.addView(updateBadge, ulp);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dlp.gravity = Gravity.END;
+        bottomRight.addView(stage.dateLabel, dlp);
+        root.addView(bottomRight, stage.dateLayoutParams());
 
         status = new TextView(this);
         status.setTextColor(Color.WHITE);
@@ -190,7 +233,7 @@ public class MainActivity extends Activity {
         qrPanel.setVisibility(View.GONE);
         root.addView(qrPanel, matchParent());
 
-        pixelShift = new PixelShift(this.stage.photoLayer, corner, this.stage.dateLabel, status);
+        pixelShift = new PixelShift(this.stage.photoLayer, corner, bottomRight, status);
 
         // Explosions play on top of everything; the UI underneath shakes.
         FrameLayout stage = new FrameLayout(this);
@@ -199,6 +242,12 @@ public class MainActivity extends Activity {
         explosion = new ExplosionView(this);
         explosion.setShakeTarget(root);
         stage.addView(explosion, matchParent());
+        gift = new GiftView(this);
+        gift.setShakeTarget(root);
+        stage.addView(gift, matchParent());
+        if (BuildConfig.DEBUG && getIntent().hasExtra("xmas")) {
+            forceChristmas = getIntent().getBooleanExtra("xmas", true);
+        }
         setContentView(stage);
         // Copy any new built-in photos into the library first, then start the slideshow.
         loader.execute(() -> {
@@ -220,12 +269,21 @@ public class MainActivity extends Activity {
         server.start();
         handler.removeCallbacks(qrTick);
         handler.post(qrTick);
+        Updater.listener = (text, sticky) -> {
+            if (text == null) handler.post(hideStatus);
+            else showStatus(text, sticky ? 0 : 5000);
+        };
+        handler.removeCallbacks(updateCheck);
+        long wait = lastUpdateCheck + UPDATE_CHECK_MS - System.currentTimeMillis();
+        handler.postDelayed(updateCheck, Math.max(0, wait));
     }
 
     @Override
     protected void onStop() {
         super.onStop();
         handler.removeCallbacks(qrTick);
+        handler.removeCallbacks(updateCheck);
+        Updater.listener = null;
         server.stop();
     }
 
@@ -236,6 +294,7 @@ public class MainActivity extends Activity {
         hideSystemUi();
         pixelShift.start();
         if (!photos.isEmpty() && !paused) scheduleNext();
+        if (update != null && Updater.permissionJustGranted(this)) Updater.install(this, update);
     }
 
     @Override
@@ -252,6 +311,7 @@ public class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         server.shutdown();
         explosion.release();
+        gift.release();
         loader.shutdownNow();
     }
 
@@ -370,10 +430,106 @@ public class MainActivity extends Activity {
         clp.topMargin = dp(12);
         text.addView(close, clp);
 
+        // Shown only when a new version is available.
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(16), dp(12), dp(16), dp(14));
+        GradientDrawable rbg = new GradientDrawable();
+        rbg.setColor(0xFFFFF4DC);
+        rbg.setStroke(dp(2), 0xFFE8B84A);
+        rbg.setCornerRadius(dp(14));
+        row.setBackground(rbg);
+        updateTitle = new TextView(this);
+        updateTitle.setTextColor(0xFF181412);
+        updateTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        updateTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        row.addView(updateTitle);
+        updateAction = new TextView(this);
+        updateAction.setText(isTv ? "Presiona OK para actualizar" : "Toca aquí para actualizar");
+        updateAction.setTextColor(Color.WHITE);
+        updateAction.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        updateAction.setTypeface(Typeface.DEFAULT_BOLD);
+        updateAction.setPadding(dp(16), dp(8), dp(16), dp(8));
+        GradientDrawable abg = new GradientDrawable();
+        abg.setColor(0xFFC8952A);
+        abg.setCornerRadius(dp(20));
+        updateAction.setBackground(abg);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(8);
+        row.addView(updateAction, alp);
+        updateRow = row;
+        updateRow.setVisibility(View.GONE);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = dp(18);
+        text.addView(updateRow, rlp);
+
         dim.addView(card, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER));
         return dim;
+    }
+
+    /** Small gold pill shown above the date when a new version is available. */
+    private TextView newUpdateBadge() {
+        TextView b = new TextView(this);
+        b.setText("⬆  Actualización disponible");
+        b.setTextColor(0xFFFFE7A8);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setShadowLayer(dp(3), 0, dp(1), 0xCC000000);
+        b.setPadding(dp(16), dp(7), dp(16), dp(7));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0x80000000);
+        bg.setStroke(dp(1), 0xAAE8B84A);
+        bg.setCornerRadius(dp(40));
+        b.setBackground(bg);
+        b.setVisibility(View.GONE);
+        return b;
+    }
+
+    /** Shows or hides the update badge and the QR panel's update option. */
+    private void setUpdate(Updater.Release r) {
+        boolean wasNone = update == null;
+        update = r;
+        updateBadge.setVisibility(r == null ? View.GONE : View.VISIBLE);
+        updateRow.setVisibility(r == null ? View.GONE : View.VISIBLE);
+        if (r == null) return;
+        updateTitle.setText("Nueva versión " + r.version + " disponible");
+        if (resumed && Updater.permissionJustGranted(this)) {
+            Updater.install(this, r); // reopened after allowing installs: carry on
+            return;
+        }
+        if (wasNone && qrPanel.getVisibility() != View.VISIBLE) {
+            showStatus(isTv
+                    ? "Hay una actualización: presiona ▲ en el control"
+                    : "Hay una actualización: desliza hacia arriba", 6000);
+        }
+    }
+
+    private void startUpdate() {
+        hideQr();
+        if (update != null) Updater.install(this, update);
+    }
+
+    /** OK / double-tap: a present with confetti in December, the explosion the rest of the year. */
+    private boolean isChristmas() {
+        if (forceChristmas != null) return forceChristmas;
+        return Calendar.getInstance().get(Calendar.MONTH) == Calendar.DECEMBER;
+    }
+
+    private void celebrate() {
+        if (isChristmas()) gift.explode(); else explosion.explode();
+    }
+
+    /** At screen coordinates ({@code rawX}, {@code rawY}), e.g. where the user tapped. */
+    private void celebrateAt(float rawX, float rawY) {
+        View v = isChristmas() ? gift : explosion;
+        int[] at = new int[2];
+        v.getLocationOnScreen(at);
+        if (v == gift) gift.explodeAt(rawX - at[0], rawY - at[1]);
+        else explosion.explodeAt(rawX - at[0], rawY - at[1]);
     }
 
     private void showQr() {
@@ -662,16 +818,19 @@ public class MainActivity extends Activity {
 
                 @Override
                 public boolean onSingleTapConfirmed(MotionEvent e) {
+                    if (qrPanel.getVisibility() == View.VISIBLE && update != null
+                            && isInside(updateRow, e.getRawX(), e.getRawY())) {
+                        startUpdate();
+                        return true;
+                    }
                     return press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
                 }
 
                 @Override
                 public boolean onDoubleTap(MotionEvent e) {
                     if (qrPanel.getVisibility() == View.VISIBLE) return press(KeyEvent.KEYCODE_DPAD_CENTER);
-                    // Screen coordinates -> explosion view coordinates, so the blast is under the finger.
-                    int[] at = new int[2];
-                    explosion.getLocationOnScreen(at);
-                    explosion.explodeAt(e.getRawX() - at[0], e.getRawY() - at[1]);
+                    // The blast (or present) appears under the finger.
+                    celebrateAt(e.getRawX(), e.getRawY());
                     return true;
                 }
 
@@ -690,6 +849,13 @@ public class MainActivity extends Activity {
         }
         gestures.onTouchEvent(ev);
         return true;
+    }
+
+    private static boolean isInside(View v, float rawX, float rawY) {
+        if (v.getVisibility() != View.VISIBLE) return false;
+        int[] at = new int[2];
+        v.getLocationOnScreen(at);
+        return rawX >= at[0] && rawX < at[0] + v.getWidth() && rawY >= at[1] && rawY < at[1] + v.getHeight();
     }
 
     private boolean press(int keyCode) {
@@ -730,8 +896,9 @@ public class MainActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
-                if (qrOpen) hideQr();
-                else if (event.getRepeatCount() == 0) explosion.explode();
+                if (qrOpen && update != null && isTv) startUpdate();
+                else if (qrOpen) hideQr();
+                else if (event.getRepeatCount() == 0) celebrate();
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_MEDIA_PLAY:

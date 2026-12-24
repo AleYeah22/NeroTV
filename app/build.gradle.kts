@@ -61,8 +61,31 @@ android {
         applicationId = "com.nerotv.slideshow"
         minSdk = 24
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
+        // GitHub repo whose Releases the app checks for updates (see Updater.java).
+        buildConfigField("String", "UPDATE_REPO", "\"AleYeah22/NeroTV\"")
+    }
+
+    // Release key, from local.properties (never commit it):
+    //   nerotv.keystore=/path/to/nerotv-release.jks
+    //   nerotv.keystorePassword=…   nerotv.keyAlias=nerotv   nerotv.keyPassword=…
+    // In-app updates only install over a build signed with the same key, so keep it backed up.
+    val keystore = localProps.getProperty("nerotv.keystore")
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = localProps.getProperty("nerotv.keystorePassword")
+                keyAlias = localProps.getProperty("nerotv.keyAlias")
+                keyPassword = localProps.getProperty("nerotv.keyPassword")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
+        }
     }
 
     compileOptions {
@@ -83,16 +106,20 @@ android {
         create("tv") {
             dimension = "device"
             buildConfigField("boolean", "TABLET", "false")
+            buildConfigField("String", "ASSET_DEVICE", "\"-tv\"")
         }
         create("tablet") {
             dimension = "device"
             buildConfigField("boolean", "TABLET", "true")
+            buildConfigField("String", "ASSET_DEVICE", "\"-tablet\"")
         }
         create("online") {
             dimension = "network"
+            buildConfigField("String", "ASSET_NETWORK", "\"\"")
         }
         create("offline") {
             dimension = "network"
+            buildConfigField("String", "ASSET_NETWORK", "\"-offline\"")
         }
     }
 }

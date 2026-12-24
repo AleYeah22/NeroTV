@@ -3,6 +3,8 @@
 
     <!-- Needed for the local upload server that phones connect to. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- In-app updates from GitHub Releases (see Updater.java). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
 
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -37,5 +39,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+        <!-- Opens the slideshow again after an update. -->
+        <receiver
+            android:name=".Updater$RestartReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- Result of an in-app update install. -->
+        <receiver
+            android:name=".Updater$UpdateReceiver"
+            android:exported="false" />
     </application>
 </manifest>
